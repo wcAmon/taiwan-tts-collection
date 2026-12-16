@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>台灣語音合成</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1915;
+      --muted: #5c564c;
+      --line: #d9d2c5;
+      --paper: #f6f3ec;
+      --card: #fffdf8;
+      --seal: #8f2d2d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Source Han Serif TC", "Noto Serif TC", serif;
+      color: var(--ink);
+      background: var(--paper);
+      line-height: 1.5;
+    }
+    main {
+      max-width: 40rem;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 3rem;
+    }
+    h1 { font-size: 1.75rem; font-weight: 600; margin: 0 0 0.25rem; }
+    p.lead { color: var(--muted); margin: 0 0 1.5rem; }
+    form, .out {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 1rem;
+    }
+    label { display: block; font-size: 0.85rem; margin-bottom: 0.35rem; }
+    textarea, select, button {
+      font: inherit;
+      color: inherit;
+    }
+    textarea {
+      width: 100%;
+      min-height: 7rem;
+      padding: 0.7rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fff;
+      resize: vertical;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem 1rem;
+      margin-top: 0.85rem;
+    }
+    .field { flex: 1 1 12rem; }
+    select {
+      width: 100%;
+      padding: 0.4rem 0.5rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fff;
+    }
+    .sandhi { display: flex; gap: 0.75rem; padding-top: 0.35rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.9rem; }
+    button {
+      border: 0;
+      border-radius: 999px;
+      padding: 0.45rem 1rem;
+      background: var(--seal);
+      color: #fff;
+      cursor: pointer;
+    }
+    button.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+    button:disabled { opacity: 0.55; cursor: progress; }
+    .out { margin-top: 1rem; }
+    audio { width: 100%; margin-top: 0.5rem; }
+    pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0.5rem 0 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.95rem;
+    }
+    .error { color: var(--seal); min-height: 1.25rem; margin: 0.75rem 0 0; }
+    footer { color: var(--muted); font-size: 0.85rem; margin-top: 1.25rem; }
+    a { color: var(--seal); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>台灣語音合成</h1>
+    <p class="lead">本機 API。輸入台語漢字，試聽 Guā-hâng（外行）。這個頁面只連自己這台電腦。</p>
+    <form id="form">
+      <label for="text">台語漢字</label>
+      <textarea id="text" name="text">我明仔載早起6點半就愛出門。</textarea>
+      <div class="row">
+        <div class="field">
+          <label for="engine">引擎</label>
+          <select id="engine" name="engine"></select>
+        </div>
+        <div class="field">
+          <label>變調 sandhi</label>
+          <div class="sandhi">
+            <label><input type="radio" name="sandhi" value="learned" checked> learned（預設）</label>
+            <label><input type="radio" name="sandhi" value="rules"> rules</label>
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" id="speak">合成並播放</button>
+        <button type="button" class="secondary" id="show-tailo">顯示台羅</button>
+      </div>
+      <p class="error" id="error" role="alert"></p>
+    </form>
+    <section class="out">
+      <div>語音</div>
+      <audio id="player" controls></audio>
+      <div style="margin-top:0.8rem">台羅 Tâi-lô</div>
+      <pre id="tailo"></pre>
+    </section>
+    <footer id="credit"></footer>
+  </main>
+  <script>
+    const textEl = document.querySelector("#text");
+    const engineEl = document.querySelector("#engine");
+    const errorEl = document.querySelector("#error");
+    const tailoEl = document.querySelector("#tailo");
+    const player = document.querySelector("#player");
+    const credit = document.querySelector("#credit");
+    const buttons = [...document.querySelectorAll("button")];
+    let engines = [];
+    let audioUrl = "";
+    let tailoFor = "";
+
+    function sandhi() {
+      const picked = document.querySelector("input[name=sandhi]:checked");
+      return picked ? picked.value : "learned";
+    }
+
+    function setBusy(busy) {
+      buttons.forEach((btn) => { btn.disabled = busy; });
+    }
+
+    function showError(message) {
+      errorEl.textContent = message || "";
+    }
+
+    async function readError(res) {
+      try {
+        const body = await res.json();
+        if (typeof body.detail === "string") return body.detail;
+        return JSON.stringify(body.detail || body);
+      } catch (_err) {
+        return res.statusText || String(res.status);
+      }
+    }
+
+    function selectedEngine() {
+      return engines.find((item) => item.id === engineEl.value) || engines[0];
+    }
+
+    function renderCredit() {
+      const engine = selectedEngine();
+      if (!engine) {
+        credit.textContent = "";
+        return;
+      }
+      credit.textContent = engine.attribution + " 授權：" + engine.license + "。此 API 包裝程式為 MIT。";
+    }
+
+    async function loadEngines() {
+      const res = await fetch("/engines");
+      if (!res.ok) {
+        showError(await readError(res));
+        return;
+      }
+      const data = await res.json();
+      engines = data.engines || [];
+      engineEl.replaceChildren();
+      for (const engine of engines) {
+        const opt = document.createElement("option");
+        opt.value = engine.id;
+        opt.textContent = engine.name + "（" + engine.languages.join(", ") + "）";
+        engineEl.appendChild(opt);
+      }
+      if (!engines.length) {
+        showError("沒有啟用的引擎。");
+      }
+      renderCredit();
+    }
+
+    async function speak(event) {
+      event.preventDefault();
+      showError("");
+      if (tailoFor !== textEl.value) {
+        tailoEl.textContent = "";
+        tailoFor = "";
+      }
+      setBusy(true);
+      try {
+        const res = await fetch("/tts", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text: textEl.value,
+            engine: engineEl.value,
+            options: { sandhi: sandhi() },
+          }),
+        });
+        if (!res.ok) {
+          showError(await readError(res));
+          return;
+        }
+        const blob = await res.blob();
+        if (audioUrl) URL.revokeObjectURL(audioUrl);
+        audioUrl = URL.createObjectURL(blob);
+        player.src = audioUrl;
+        try {
+          await player.play();
+        } catch (_playErr) {
+          // Autoplay can be blocked. The clip is already on the player.
+        }
+      } catch (err) {
+        showError(err && err.message ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function showTailo() {
+      showError("");
+      setBusy(true);
+      try {
+        const res = await fetch("/tailo", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            text: textEl.value,
+            engine: engineEl.value,
+            options: { sandhi: sandhi() },
+          }),
+        });
+        if (!res.ok) {
+          tailoEl.textContent = "";
+          tailoFor = "";
+          showError(await readError(res));
+          return;
+        }
+        const body = await res.json();
+        tailoEl.textContent = body.tailo || "";
+        tailoFor = textEl.value;
+      } catch (err) {
+        showError(err && err.message ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    document.querySelector("#form").addEventListener("submit", speak);
+    document.querySelector("#show-tailo").addEventListener("click", showTailo);
+    engineEl.addEventListener("change", renderCredit);
+    loadEngines().catch((err) => showError(err && err.message ? err.message : String(err)));
+  </script>
+</body>
+</html>
