@@ -1,0 +1,10 @@
+.venv
+.git
+.pytest_cache
+models
+cache
+**/__pycache__
+*.wav
+*.mp3
+skills
+tests
